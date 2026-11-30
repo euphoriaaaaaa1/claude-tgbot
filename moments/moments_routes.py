@@ -46,7 +46,7 @@ RUNNING_STATES = ("running", "idle", "dispatcher_down")
 # 取两种底层 bot 名单的总时限（秒）：一边慢不拖另一边，超时的那一边当没有 bot。
 BOTS_TIMEOUT = 12
 # 发动态提醒与"用户在自己动态下评论"的通知共用的私聊规则：想聊就私聊，bot 自己判断。
-DM_RULE = "- 想就这条朋友圈和 {addr} 多聊几句，可以用 reply 工具私聊；动态里写了想让人私聊的，就私聊；评论和私聊可以都做"
+DM_RULE = "- 如想就这条朋友圈与 {addr} 继续交流，可用 reply 工具私聊；朋友圈或评论中明确希望私聊时，用 reply 工具私聊；评论与私聊可同时进行"
 # 两种评论通知（单人回复、用户在自己动态下评论）的长度：评论不限条数、不限长度时，整条攒到约 16 KiB 会被适配器
 # 拒收（adapters.base.NOTIFY_MAX_TEXT_BYTES），bot 收不到。字数按字符算，整条按 UTF-8 字节算。
 SEE_COMMENT_MAX_OTHERS = 20      # 其他评论只列最近这么多条
@@ -246,15 +246,15 @@ def _address_words(entry, caps) -> dict:
     if addr:
         return {
             "addr": addr,
-            "public_warn": f"不要在回复里用「{addr}」这种亲密称呼，也不要透露你和 {addr} 的私密关系",
+            "public_warn": f"回复中不使用「{addr}」等亲密称呼，不透露你和 {addr} 的私密关系",
             "private_note": f"只有 {addr} 能看到，可以放开亲密称呼",
-            "no_you_rule": f"评论里不要用「你」指代 {addr}，直接称「{addr}」或省略主语",
+            "no_you_rule": f"不用「你」指代 {addr}，直接称呼或省略主语",
         }
     return {
         "addr": USER_ADDRESS_NEUTRAL,
-        "public_warn": "不要在回复里用你平时对用户的亲密称呼，也不要透露你和用户的私密关系",
+        "public_warn": "回复中不使用你平时对用户的亲密称呼，不透露你和用户的私密关系",
         "private_note": "只有用户能看到，可以放开亲密称呼",
-        "no_you_rule": "评论里不要用「你」指代用户，按你人设里对用户的称呼直接称呼，或省略主语",
+        "no_you_rule": "不用「你」指代用户，按你人设里对用户的称呼直接称呼，或省略主语",
     }
 
 
@@ -696,8 +696,8 @@ def _trigger_bot_moment_reply(entry, caps, names: dict, moment: dict, user_text:
 
     is_public = (moment.get("visibility") or "public") != "private"
     public_warn = (
-        f"这条朋友圈是公开的，所有朋友都能看到评论。{w['public_warn']}，就当回复一个普通朋友的评论。\n"
-        "如果之前的历史评论里已经泄密了亲密称呼，用 Bash 工具删掉：\n"
+        f"这条朋友圈是公开的，所有朋友都能看到评论。{w['public_warn']}，按回复普通朋友评论的方式撰写。\n"
+        "如果之前的历史评论里已经出现亲密称呼，用 Bash 工具删掉：\n"
         f"  {shell_path(PYTHON_BIN)} {shell_path(MOMENT_DELETE_COMMENT_SCRIPT)} <comment_id>\n"
     ) if is_public else (
         f"（这是私密朋友圈，{w['private_note']}。）\n"
@@ -722,12 +722,13 @@ def _trigger_bot_moment_reply(entry, caps, names: dict, moment: dict, user_text:
             f"如果 {addr} 在评论里说了「私发/私聊/发我/单独发我」这类话：\n"
             f"- 同时用 reply() 工具把内容（含图）发到 telegram 私聊\n"
             f"- 朋友圈评论里只回一句简短的「私发了/已发」表态\n"
-            f"- 其他情况下不要在 telegram 私聊里说话\n"
+            f"{DM_RULE.format(addr=addr)}\n"
             f"\n"
             f"回复要求：\n"
-            f"- 符合人设和当下心情；公开圈不暴露亲密关系\n"
-            f"- 顺着历史评论来，不要重复\n"
-            f"- 不用「你」指代任何人，直接称呼或省略主语\n"
+            f"- 符合人设说话特点和当下心情\n"
+            f"- 不重复其他评论已表达的意思\n"
+            f"- {w['no_you_rule']}\n"
+            f"- 公开动态不暴露亲密关系\n"
             f"- 朋友圈评论一句话即可"
         )
 
@@ -768,16 +769,17 @@ def _trigger_bot_see_user_comment(entry, caps, running_names: dict, moment: dict
             f"\"{said}\"{image_note}\n\n"
             f"原朋友圈（{label}）：\"{moment_text}\"\n"
             f"{history_block}\n"
-            f"要不要接话你自己决定：\n"
-            f"- 想在评论里接话，用 Bash 工具回写朋友圈评论：\n"
+            f"是否回复由你自行判断：\n"
+            f"- 如在评论里回复，用 Bash 工具回写朋友圈评论：\n"
             f"  {shell_path(PYTHON_BIN)} {shell_path(MOMENT_REPLY_SCRIPT)} {moment['id']} {comment_id} \"<你的回复内容>\" [--image <图绝对路径>]\n"
             f"  可以配图：评论场景适合配图时（{addr} 让你发图、自拍、晒东西、画面感强），"
             f"先用 novelai-skill 生图，再加 --image <路径> 参数。\n"
             f"{DM_RULE.format(addr=addr)}\n"
-            f"- 没话想说就什么都不做\n"
+            f"- 无需回复时不做任何操作\n"
             f"\n"
             f"回复要求：\n"
-            f"- 已有其他人评过 → 不要重复同样的意思；可以接话或换角度\n"
+            f"- 符合人设说话特点和当下心情\n"
+            f"- 不重复其他评论已表达的意思\n"
             f"- {w['no_you_rule']}\n"
             f"- 公开动态不暴露亲密关系\n"
             f"- 朋友圈评论一句话即可"
@@ -852,7 +854,7 @@ def _trigger_bot_see_user_moment(entry, caps, running_names: dict, moment_id: in
             speaker = running_names.get(c["from_user"], c["from_user"])
         others.append(f"  {speaker}: {c['text']}")
     history_block = (
-        "\n这条朋友圈下其他人已经评过的：\n" + "\n".join(others) + "\n"
+        "\n这条朋友圈下的其他评论：\n" + "\n".join(others) + "\n"
         if others else ""
     )
 
@@ -863,7 +865,7 @@ def _trigger_bot_see_user_moment(entry, caps, running_names: dict, moment_id: in
     if user_recent:
         items = [m for m in user_recent if m["id"] != moment_id][:8]
         if items:
-            lines = [f"  · [{datetime.fromtimestamp(m['ts']).strftime('%m-%d %H:%M')}] {(m['text'] or '')[:60]}"
+            lines = [f"  · [{datetime.fromtimestamp(m['ts']).strftime('%m-%d %H:%M')}] {' / '.join((m['text'] or '').splitlines())[:60]}"
                      for m in items]
             user_history_block = (
                 f"\n{addr} 最近 7 天发过的其他朋友圈（供参考，不要复述）：\n"
@@ -874,22 +876,28 @@ def _trigger_bot_see_user_moment(entry, caps, running_names: dict, moment_id: in
         f"[user-moment] {addr} 刚发了一条朋友圈（{label}）：\n"
         f"\"{text}\"{image_note}\n"
         f"{history_block}{user_history_block}\n"
-        f"你看到了，可以从下面四种做法里挑一个：\n"
-        f"  A. 只点赞（看到了但没话说，最常见的轻互动）：\n"
+        f"可以从下面四种做法里选一种：\n"
+        f"  A. 只点赞：\n"
         f"     {shell_path(PYTHON_BIN)} {shell_path(MOMENT_LIKE_SCRIPT)} {moment_id}\n"
         f"  B. 只评论：\n"
         f"     {shell_path(PYTHON_BIN)} {shell_path(MOMENT_REPLY_SCRIPT)} {moment_id} 0 \"<你的评论>\" [--image <图>]\n"
-        f"  C. 点赞+评论（确实有话想说）：先调 A 再调 B\n"
-        f"  D. 什么都不做（无感、跟自己没关系）\n"
+        f"  C. 点赞并评论：先执行 A 再执行 B\n"
+        f"  D. 不做任何操作\n"
         f"\n"
         f"按你的人设判断：\n"
-        f"- 内容真戳到你、想呼应 → C\n"
-        f"- 内容轻量好玩但没特别想说 → A\n"
-        f"- 看不太懂、跟你无关 → D\n"
+        f"- 内容触动你、想回应时选 C\n"
+        f"- 内容轻松有趣但没有特别想说的时选 A\n"
+        f"- 看不懂或与你无关时选 D\n"
         f"- 私密内容（仅你可见的）→ 倾向 C\n"
-        f"- 已有其他人评过 → 不要重复同样的意思；可以接话或换角度，或者改成 A 点赞\n"
+        f"- 已有其他人评论时，不重复其他评论已表达的意思，也可只点赞\n"
         f"{DM_RULE.format(addr=addr)}\n"
-        f"- {w['no_you_rule']}"
+        f"\n"
+        f"回复要求：\n"
+        f"- 符合人设说话特点和当下心情\n"
+        f"- 不重复其他评论已表达的意思\n"
+        f"- {w['no_you_rule']}\n"
+        f"- 公开动态不暴露亲密关系\n"
+        f"- 朋友圈评论一句话即可"
     )
     return _notify(entry, caps, "user_moment", inbox_text, f"user-moment:{moment_id}")
 
