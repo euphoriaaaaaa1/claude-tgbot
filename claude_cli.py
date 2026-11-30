@@ -24,6 +24,15 @@ def _build_env() -> dict:
     """构造调用环境：unset OAuth env token + 固定 PATH/TMUX_TMPDIR。"""
     env = os.environ.copy()
     env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)  # 强制走平台凭证 refresh
+    # 钥匙串取订阅凭据要认得当前用户；精简环境（launchd、env -i）缺 USER 时 claude 报 Not logged in
+    if not env.get("USER") or not env.get("LOGNAME"):
+        try:
+            import pwd
+            name = pwd.getpwuid(os.getuid()).pw_name
+            env.setdefault("USER", name)
+            env.setdefault("LOGNAME", name)
+        except (ImportError, KeyError, AttributeError):
+            pass  # Windows 无 pwd 模块，凭证不靠 USER 取
     if sys.platform == "darwin" and "/opt/homebrew/bin" not in env.get("PATH", ""):
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", "")
     return env
@@ -72,6 +81,11 @@ def call_claude(prompt: str, timeout: int = 60, cwd: str = None,
         import deepseek_client
         return deepseek_client.call_text(prompt, timeout=timeout, max_tokens=4000)
 
+    return _call_claude_cli(prompt, timeout=timeout, cwd=cwd, model=model)
+
+
+def _call_claude_cli(prompt: str, timeout: int = 60, cwd: str = None, model: str = None) -> str:
+    """直接走本机 claude 命令行（本机登录的 Claude 订阅），不经 DeepSeek 分流。"""
     # 原 Claude CLI 路径
     full_prompt = CONTENT_GEN_PREFIX + prompt
     # 辅助调用隔离：不读用户级设置源（全局钩子、插件、个人技能、全局 CLAUDE.md），不加载 MCP，不落会话文件。
@@ -138,6 +152,13 @@ def _parse_json_loose(raw: str) -> dict:
 AUX_FALLBACK_REASONS = ("no_config", "provider_id_empty", "provider_missing", "model_missing")
 
 
+# 内置的"Claude 订阅"选项：不在 providers.json 里，走本机 claude 命令行（本机登录账号的订阅额度）。
+# 隔离参数只读项目/本地设置，不吃全局 settings.json 的 env 改写，所以 cc-switch/ccp 切到别家也仍走订阅。
+CLAUDE_SUB_ID = "claude-subscription"
+CLAUDE_SUB_NAME = "Claude 订阅（本机登录账号）"
+CLAUDE_SUB_MODELS = ("opus", "sonnet", "haiku", "claude-opus-4-6", "claude-sonnet-4-6")
+
+
 def _aux_log(line: str) -> None:
     """aux 通道的一行诊断日志。只记 provider_id / model 等元信息，**绝不记密钥**。"""
     sys.stderr.write("[aux_llm] %s\n" % line)
@@ -183,6 +204,10 @@ def _aux_target():
         return None, "provider_id_empty"
     model = blk.get("model")
     model = model.strip() if isinstance(model, str) else ""
+    if pid == CLAUDE_SUB_ID:
+        if model not in CLAUDE_SUB_MODELS:
+            return None, "model_missing"
+        return {"id": CLAUDE_SUB_ID, "claude_subscription": True}, model
     try:
         import provider_config
         data = provider_config.load_providers()
@@ -285,7 +310,10 @@ def call_aux(prompt: str, timeout: int = 60, json_mode: bool = False,
         _aux_log("aux_llm_fallback reason=%s" % aux_model)
         return _fallback(prompt, timeout, json_mode, model)
     try:
-        text = _direct_call(entry, aux_model, prompt, timeout)
+        if entry.get("claude_subscription"):
+            text = _call_claude_cli(prompt, timeout=max(timeout, 90), model=aux_model)
+        else:
+            text = _direct_call(entry, aux_model, prompt, timeout)
         if json_mode:
             text = _parse_json_loose(text)
     except Exception as e:
