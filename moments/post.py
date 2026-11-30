@@ -237,9 +237,9 @@ def maybe_post_moment(bot_id, bot_cfg, now: datetime, situation, world, wildcard
     seven_days_ago = int(now.timestamp()) - 7 * 86400
     own_recent = db.list_moments(bot_id=bot_id, limit=30, since_ts=seven_days_ago)
     recent_moments = "\n".join(
-        f"  · [{datetime.fromtimestamp(m['ts']).strftime('%m-%d %H:%M')}] {m['text'][:60]}"
+        f"  · [{datetime.fromtimestamp(m['ts']).strftime('%m-%d %H:%M')}] {' / '.join(m['text'].splitlines())[:60]}"
         for m in own_recent
-    ) if own_recent else "（最近 7 天没发过，自由发挥）"
+    ) if own_recent else "（最近 7 天没发过）"
 
     # 从 jiwen_info 拿风格指导（平稳态空串）+ 当前活动（last_activity）
     style_guidance = ""
@@ -539,8 +539,8 @@ def _write_moment_image(bot_id: str, bot_cfg: dict, moment_id: int,
     inbox_text = (
         f"[moment-image-gen] 你刚发了一条朋友圈（{label}），要配图：\n"
         f"\"{text}\"\n\n"
-        f"请用 novelai-skill 生成【2~4 张】符合这条朋友圈场景的图：同一场景、同一时刻，"
-        f"不同角度或构图（像随手拍了几张发九宫格），人物外貌前后保持一致。\n"
+        f"请用 novelai-skill 生成【2~4 张】符合这条朋友圈场景的图：同一场景、同一时刻、"
+        f"不同角度或构图，人物外貌前后保持一致；画面只包含朋友圈文字提到或必然出现的人物与物品。\n"
         f"全部生成成功后，用 Bash **一次性**把所有路径回写：\n"
         f"  {shell_path(PYBIN)} {shell_path(SET_IMG)} {moment_id} <图1绝对路径> <图2绝对路径> [<图3> ...]\n\n"
         f"注意：\n"
@@ -567,8 +567,8 @@ def _write_moment_image(bot_id: str, bot_cfg: dict, moment_id: int,
 
 
 _MONOLOGUE_OPENERS = (
-    "突然", "心里", "想念", "想起", "好想", "感觉", "觉得", "在想",
-    "总觉得", "偶尔觉得", "今天想",
+    "突然", "心里", "想念", "想起", "在想",
+    "总觉得", "偶尔觉得",
 )
 
 
@@ -679,14 +679,14 @@ def _mood_desc(mood: float) -> str:
 
 def _sporadic_desc(sp) -> str:
     if not sp: return "无"
-    return f"{sp.get('name', '')} - {sp.get('effect', '')[:40]}"
+    return f"{sp.get('name', '')} - {sp.get('effect', '')[:60]}"
 
 
 def _hobby_desc(h) -> str:
     if not h: return "无"
     kind = h.get("kind", "")
     label = {"obsession": "[短期痴迷]", "long_term": "[日常爱好]"}.get(kind, "")
-    return f"{label}{h.get('name', '')} - {h.get('effect', '')[:40]}"
+    return f"{label}{h.get('name', '')} - {h.get('effect', '')[:60]}"
 
 
 def _special_desc(world) -> str:
