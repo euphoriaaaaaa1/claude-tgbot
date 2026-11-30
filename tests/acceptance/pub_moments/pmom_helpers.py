@@ -24,14 +24,14 @@ USER = "__user__"
 ME = "我"                       # user_display_name 的缺省值
 ADDR = "用户"                   # 没填称呼时的中性写法（D5，用户 11-13 改：不回落成任何固定称呼）
 OLD_FALLBACK = "哥哥"            # 旧回落称呼：没填称呼时不得出现
-PUBLIC_HINT_NEUTRAL = "不要在回复里用你平时对用户的亲密称呼，也不要透露你和用户的私密关系"
+PUBLIC_HINT_NEUTRAL = "回复中不使用你平时对用户的亲密称呼，不透露你和用户的私密关系"
 PRIVATE_HINT_NEUTRAL = "只有用户能看到，可以放开亲密称呼"
-REPLY_RULE_NEUTRAL = "评论里不要用「你」指代用户，按你人设里对用户的称呼直接称呼，或省略主语"
+REPLY_RULE_NEUTRAL = "不用「你」指代用户，按你人设里对用户的称呼直接称呼，或省略主语"
 DECODE_FAILED = "图片解析失败，请换一张图片重试"
 MiB = 1024 * 1024
 MAX_IMG = 8 * MiB               # 上传图解码后上限
 MAX_BODY = 12 * MiB             # 带图接口请求体上限
-DM_RULE = "- 想就这条朋友圈和 %s 多聊几句，可以用 reply 工具私聊；动态里写了想让人私聊的，就私聊；评论和私聊可以都做"
+DM_RULE = "- 如想就这条朋友圈与 %s 继续交流，可用 reply 工具私聊；朋友圈或评论中明确希望私聊时，用 reply 工具私聊；评论与私聊可同时进行"
 OLD_DM_BAN = "不要在 telegram 私聊里说话"
 URL_RULE_MSG = "%s 只收 http/https 链接或本站 /image/ 地址（2048 字符以内，不含引号、括号、反斜杠与换行）"
 COMMENT_KEYS = {"id", "ts", "from", "text", "pending", "parent_id", "image_path", "image_url"}
@@ -277,8 +277,8 @@ class Backends:
 
 
 def dm_lines(text, addr=ADDR):
-    """通知文字里"多聊几句"那类行（去首尾空白）。"""
-    return [ln.strip() for ln in text.split("\n") if "多聊几句" in ln]
+    """通知文字里"继续交流"那类私聊规则行（去首尾空白）。"""
+    return [ln.strip() for ln in text.split("\n") if "继续交流" in ln]
 
 
 def jdump(obj):
