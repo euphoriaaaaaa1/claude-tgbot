@@ -314,13 +314,19 @@ def api_aux_llm_get():
     except pc.ProvidersCorrupt:
         return _aux_err("providers.json 解析失败", 500)
     pid, model = pc.read_aux_llm()
-    providers = [{"id": p.get("id"), "name": p.get("name")}
-                 for p in (data.get("providers") or []) if isinstance(p, dict)]
+    import claude_cli
+    providers = [{"id": claude_cli.CLAUDE_SUB_ID, "name": claude_cli.CLAUDE_SUB_NAME}]
+    providers += [{"id": p.get("id"), "name": p.get("name")}
+                  for p in (data.get("providers") or []) if isinstance(p, dict)]
+    models = (list(claude_cli.CLAUDE_SUB_MODELS) if pid == claude_cli.CLAUDE_SUB_ID
+              else _aux_models_of(data, pid))
     return jsonify({
         "provider_id": pid,
         "model": model,
         "providers": providers,
-        "models": _aux_models_of(data, pid),
+        "models": models,
+        "subscription_id": claude_cli.CLAUDE_SUB_ID,
+        "subscription_models": list(claude_cli.CLAUDE_SUB_MODELS),
     })
 
 
@@ -341,6 +347,12 @@ def api_aux_llm_set():
 
     if pid == "":
         pc.set_global_aux_llm("", "")
+        return jsonify({"ok": True})
+    import claude_cli
+    if pid == claude_cli.CLAUDE_SUB_ID:
+        if model not in claude_cli.CLAUDE_SUB_MODELS:
+            return _aux_err("模型不存在", 400)
+        pc.set_global_aux_llm(pid, model)
         return jsonify({"ok": True})
     try:
         data = pc.load_providers()
