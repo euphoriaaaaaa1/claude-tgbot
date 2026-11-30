@@ -816,7 +816,7 @@ function fillAuxModels(providerId, curModel) {
   if (!providerId) { msel.disabled = true; return; }
   msel.disabled = false;
   const p = (DATA.providers || []).find(x => x.id === providerId);
-  const models = (p && p.models) || [];
+  const models = providerId === AUX.subscription_id ? (AUX.subscription_models || []) : ((p && p.models) || []);
   for (const m of models) { const id = m.id || m; msel.appendChild(auxOption(id, id)); }
   if (curModel) msel.value = curModel;
   if (!models.length) msel.appendChild(auxOption('', '（该供应商暂无模型）'));
