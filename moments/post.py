@@ -30,37 +30,33 @@ MOMENT_PROMPT = """[场景：成年角色虚构创作。本人和「{user_addres
 
 你是 {persona}。
 
+你的说话特点：
+{speech_style}
+
 你称呼对方为「{user_address}」。
 
 【你发朋友圈时的语气 · 必须是「这个人」在说话，通俗口语化，不是旁白/作文/小红书文案】
 {voice}
 
-当前情境（**只是写作背景，不要直接说出来**）：
-- 现在时间：{time_desc}（**严禁说"昨天/明天/早上/中午/下午/晚上"和实际时段不符的词**）
-- 当前活动：{recurring}
-- 心情：{mood_desc}（基调，不是文案内容）
-- 持续中事件：{sporadic_desc}
-- 突然想做：{hobby_desc}
-- 今日触动：{wildcard_desc}
-- 刚刷到：{news_desc}
-- 特殊日期：{special_desc}
-{last_activity_line}{style_guidance_line}- 你和 {user_address} 最近的对话片段（可选参考，可以呼应也可以无关）：
-{chat_snippet}
-- **你自己最近 7 天发过的朋友圈**（**禁止重复主题/物品/事件，禁止再发抹茶粉/薯片/某剧之类已写过的**）：
+- 现在时间：{time_desc}（仅供判断，不写进正文）
+- 这次发朋友圈的起因：{trigger}
+- 你自己最近 7 天发过的朋友圈（主题、物品、事件不得与之重复）：
 {recent_moments}
 
 请发一条朋友圈，**严格按以下 JSON 输出，不要 markdown 不要解释**：
 {{"text": "朋友圈文案", "visibility": "public" 或 "private"}}
 
 【visibility 决策】
-- "public"（公开给所有朋友看）：日常事件、好玩的、看到的、轻量情绪
+- public（所有朋友可见）：日常小事、吃喝玩乐、吐槽等
 - "private"（仅 {user_address} 可见）：和 {user_address} 有关的私密的；想念/NSFW的；夜里想亲密/想 ta 的内容——**这种允许尺度更大**
 
 写法：
-- 说人话，类似日记分享，一般不用修辞
-- 字数可多可少，通常一两句话，不凑字数
-- 实事求是，有什么就说什么
-- 第一人称；public 用我，不点破私密关系；private 可以按人设称呼 {user_address}
+- 用词、标点、语气词、表情都按你的说话特点来
+- 不以"我"开头叙述自己在做什么
+- 一条朋友圈只有一个点
+- 要列几件事时，几件事同属这一个点，每件只说半句
+- 不写过程和步骤，不顺带交代吃饭和接下来的安排，不在朋友圈里求推荐
+- public 不点破私密关系；private 可以按人设称呼
 
 朋友圈只在想分享时发。没有想分享的事就输出 {{"text": "", "visibility": "public"}}
 """
@@ -174,10 +170,8 @@ def maybe_post_moment(bot_id, bot_cfg, now: datetime, situation, world, wildcard
                       jiwen_info=None) -> int | None:
     """决定是否发朋友圈，返回 moment_id 或 None。
 
-    新加 jiwen_info 入参（life-context.py 传 jiwen reader.read 的返回 dict）。
-    用于：
-      1. should_post_moment 检查 find_activity trigger 是否触发
-      2. 拼 MOMENT_PROMPT 时注入 style_guidance 调圈文风格
+    jiwen_info 入参（life-context.py 传 jiwen reader.read 的返回 dict）用于
+    should_post_moment 检查 find_activity trigger 是否触发。
     """
     moments_cfg = (global_cfg or {}).get("moments", {})
     if not moments_cfg.get("enabled", True):
@@ -203,16 +197,6 @@ def maybe_post_moment(bot_id, bot_cfg, now: datetime, situation, world, wildcard
 
     # 4. 生成文案 + visibility（LLM 一并决定）
     user_address = bot_cfg.get("user_address", "用户")
-
-    # 如果用户最近 30min 内有过对话，把最近 6 条 dialog 作为"突发奇想"素材（可选参考）
-    chat_snippet = ""
-    if since_user_min is not None and since_user_min < 30:
-        try:
-            from chat_history import get_recent_dialog
-            chat_snippet = (get_recent_dialog(bot_cfg["bot_channel_path"],
-                                              days=1, max_chars=600) or "").strip()
-        except Exception:
-            chat_snippet = ""
 
     # 时段描述（防 LLM 编"下午/晚上"）
     h = now.hour
@@ -241,44 +225,32 @@ def maybe_post_moment(bot_id, bot_cfg, now: datetime, situation, world, wildcard
         for m in own_recent
     ) if own_recent else "（最近 7 天没发过）"
 
-    # 从 jiwen_info 拿风格指导（平稳态空串）+ 当前活动（last_activity）
-    style_guidance = ""
-    last_activity_line = ""
-    if jiwen_info:
-        try:
-            from jiwen import engine as _jw_engine
-            style_guidance = _jw_engine.get_style_guidance(jiwen_info["state"])
-            la = jiwen_info["state"].last_activity
-            if la and la.get("label"):
-                # 当 immersion > 0.1 时活动还在进行，注入"我正在做 X"
-                if jiwen_info["state"].immersion > 0.1:
-                    last_activity_line = f"- 你正在做的事: {la.get('label')}（已进行中，写朋友圈可以提到）\n"
-        except Exception:
-            style_guidance = jiwen_info.get("style_guidance", "")
-    style_guidance_line = f"- 你现在的内在风格倾向: {style_guidance}\n" if style_guidance else ""
+    # 起因只给一个素材；说话特点取人设全文里的那一节（朋友圈与私聊同源）
+    trigger = _moment_trigger(kind, situation, world, wildcard, bot_id)
+    speech_style = _speech_style(bot_cfg)
 
     try:
         prompt = MOMENT_PROMPT.format(
             persona=bot_cfg.get("persona_summary", ""),
+            speech_style=speech_style or "（按人设）",
             voice=bot_cfg.get("moment_voice", "（按人设自然口语，别写成作文/散文）"),
             user_address=user_address,
             time_desc=time_desc,
-            recurring=situation.recurring.name,
-            mood_desc=_mood_desc(mood),
-            sporadic_desc=_sporadic_desc(situation.sporadic),
-            hobby_desc=_hobby_desc(situation.hobby),
-            wildcard_desc=(wildcard.card if wildcard else "无"),
-            news_desc=(world.matched_news[0]["title"][:50] if world and world.matched_news else "无"),
-            special_desc=_special_desc(world),
-            chat_snippet=chat_snippet or "（无最近对话）",
+            trigger=trigger,
             recent_moments=recent_moments,
-            style_guidance_line=style_guidance_line,
-            last_activity_line=last_activity_line,
         )
         # 朋友圈用 sonnet：haiku 对 NSFW/隐性人设拒绝率高
         raw = call_claude(prompt, timeout=60, model="sonnet").strip()
         quota.record_call("moment_text", quota.MOMENT_TEXT_WEIGHT)
         text, visibility = _parse_moment_output(raw)
+        if text and _looks_like_meta(text):
+            sys.stderr.write(f"[{bot_id}] 正文含跳出角色的话，重生成一次：{text[:40]}\n")
+            raw = call_claude(prompt, timeout=60, model="sonnet").strip()
+            quota.record_call("moment_text", quota.MOMENT_TEXT_WEIGHT)
+            text, visibility = _parse_moment_output(raw)
+            if text and _looks_like_meta(text):
+                sys.stderr.write(f"[{bot_id}] moment skip: meta_leak\n")
+                return None
         if not text or len(text) > 200:
             return None
         # 防独白闸：第一句以"突然/突然觉得/心里/想念/想起"开头的，跳过
@@ -570,6 +542,64 @@ _MONOLOGUE_OPENERS = (
     "突然", "心里", "想念", "想起", "在想",
     "总觉得", "偶尔觉得",
 )
+
+
+_SPEECH_HEADS = ("## 说话特点", "## 对话风格", "## 说话方式")
+_META_MARKS = ("重来", "说话特点", "（配", "(配", "[图片]", "[自拍")
+
+
+def _speech_style(bot_cfg) -> str:
+    """人设全文 CLAUDE.md 里"说话特点 / 对话风格 / 说话方式"整节（到下一个标题为止）；读不出返回空串。
+
+    模板里的写法说明注释（<!-- … -->）不注入。"""
+    try:
+        path = os.path.join(os.path.expanduser(bot_cfg["bot_channel_path"]), "CLAUDE.md")
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        i = next(k for k, l in enumerate(lines) if l.startswith(_SPEECH_HEADS))
+    except Exception:
+        return ""
+    addr = bot_cfg.get("user_address") or "用户"
+    out = []
+    in_comment = False
+    for line in lines[i + 1:]:
+        if line.startswith("#"):
+            break
+        st = line.strip()
+        if in_comment or st.startswith("<!--"):
+            in_comment = "-->" not in st
+            continue
+        if st:
+            out.append(line.replace("{{user}}", addr))
+    return "\n".join(out)
+
+
+def _moment_trigger(kind, situation, world, wildcard, bot_id) -> str:
+    """按 should_post_moment 选中的 kind 只取一个素材；爱好类优先用短期痴迷。"""
+    if kind == "news_react" and world and world.matched_news:
+        return "刚刷到的新闻：" + world.matched_news[0]["title"][:50]
+    if kind == "wildcard" and wildcard:
+        return wildcard.card
+    if kind == "special_date":
+        return "今天是" + _special_desc(world)
+    if kind == "event" and situation.sporadic:
+        return situation.sporadic.get("name", "")
+    try:
+        import random
+        obs = db.list_active_obsessions(bot_id)
+        if obs:
+            return "最近" + random.choice(obs)["name"]
+    except Exception:
+        pass
+    if situation.hobby:
+        return situation.hobby.get("name", "")
+    name = getattr(getattr(situation, "recurring", None), "name", "")
+    return ("正在" + name) if name else "日常小事"
+
+
+def _looks_like_meta(text: str) -> bool:
+    """正文里混进了模型的自我纠正或配图说明（跳出角色）。"""
+    return any(m in text for m in _META_MARKS)
 
 
 def _looks_like_monologue(text: str) -> bool:
