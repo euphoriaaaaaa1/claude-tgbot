@@ -50,7 +50,6 @@ MODULES = [
     "moments.env_file",
     "moments.features_routes",
     "moments.hub_auth",
-    "moments.image",
     "moments.lifecycle_routes",
     "moments.panel_auth",
     "moments.params_config",
