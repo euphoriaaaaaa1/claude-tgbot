@@ -1,6 +1,6 @@
 ---
 name: {{name}}
-description: 朋友圈技能：查询、发帖与回评论
+description: 用户提到朋友圈时，查询自己、用户或其他 bot 的近期朋友圈作为对话上下文
 ---
 
 # {{name}}（{{display_name}}）
