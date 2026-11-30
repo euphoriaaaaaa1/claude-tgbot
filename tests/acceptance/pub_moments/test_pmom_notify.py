@@ -318,13 +318,15 @@ def test_评论回复通知_填了称呼的开头用称呼(c, paths, backends):
     assert _text_for(calls, "anna").startswith("[moment-interaction] 主人在你的朋友圈下评论了：")
 
 
-def test_评论回复通知_含回写命令与禁止私聊句(c, paths, backends):
+def test_评论回复通知_含回写命令与私聊规则句(c, paths, backends):
+    # 2026-11-30 用户定稿：原"其他情况下不要在 telegram 私聊里说话"换成私聊规则 DM_RULE
     _scene(backends)
     mid = H.bot_moment(paths.db, "coco", "画")
     body, calls = _comment(c, backends, mid, "好看")
     t = _text_for(calls, "coco")
     assert 'scripts/moment_reply.py %d %d "<你的回复内容>"' % (mid, body["id"]) in t
-    assert "其他情况下不要在 telegram 私聊里说话" in t
+    assert H.dm_lines(t) == [H.DM_RULE % H.ADDR]
+    assert H.OLD_DM_BAN not in t
 
 
 def test_评论回复通知_公开动态_含删评论命令与中性提醒_不出现哥哥(c, paths, backends):
