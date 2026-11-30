@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import db
 import quota
 from school_calendar import IN_SESSION, TERM_LABEL_ZH
-from claude_cli import call_claude
+from claude_cli import call_aux
 from moments import shell_path
 
 
@@ -240,14 +240,11 @@ def maybe_post_moment(bot_id, bot_cfg, now: datetime, situation, world, wildcard
             recent_moments=recent_moments,
         )
         # 朋友圈用 sonnet：haiku 对 NSFW/隐性人设拒绝率高
-        raw = call_claude(prompt, timeout=60, model="sonnet").strip()
-        quota.record_call("moment_text", quota.MOMENT_TEXT_WEIGHT)
-        text, visibility = _parse_moment_output(raw)
+        # 走 call_aux：aux_llm 配好则直连该供应商，否则等价于原 call_claude
+        text, visibility = _gen_moment_text_with_retry(prompt, call_aux, bot_id)
         if text and _looks_like_meta(text):
             sys.stderr.write(f"[{bot_id}] 正文含跳出角色的话，重生成一次：{text[:40]}\n")
-            raw = call_claude(prompt, timeout=60, model="sonnet").strip()
-            quota.record_call("moment_text", quota.MOMENT_TEXT_WEIGHT)
-            text, visibility = _parse_moment_output(raw)
+            text, visibility = _gen_moment_text_with_retry(prompt, call_aux, bot_id)
             if text and _looks_like_meta(text):
                 sys.stderr.write(f"[{bot_id}] moment skip: meta_leak\n")
                 return None
@@ -309,12 +306,13 @@ def _trigger_bot_image_gen(bot_id: str, bot_cfg: dict, moment_id: int,
 
 
 def _translate_via_cli(prompt: str, timeout: int = 60) -> dict:
-    """朋友圈中文场景 → NovelAI 结构化 prompt。走 claude_cli 自动分流。
+    """朋友圈中文场景 → NovelAI 结构化 prompt。走 aux 通道（call_aux 自动分流）。
 
-    sonnet 模式 → 真 Claude haiku；deepseek 模式 → 直连 deepseek-v4-flash。
+    aux_llm 配好 → 直连该供应商；否则回退现状（sonnet 模式 → 真 Claude haiku；
+    deepseek 模式 → 直连 deepseek-v4-flash）。
     """
-    from claude_cli import call_claude_json
-    return call_claude_json(prompt, timeout=timeout, model="haiku")
+    from claude_cli import call_aux
+    return call_aux(prompt, timeout=timeout, model="haiku", json_mode=True)
 
 
 def _gen_image_comfyui(bot_id: str, moment_id: int, text: str, visibility: str):
@@ -606,6 +604,46 @@ def _looks_like_monologue(text: str) -> bool:
     """第一句以独白短语起手 → 拦掉。"""
     head = text.strip()[:6]
     return any(head.startswith(k) for k in _MONOLOGUE_OPENERS)
+
+
+def _gen_moment_text_with_retry(prompt, call, bot_id=""):
+    """调 LLM 生成朋友圈文案；解析为空时重生成一次，返回 ``(text, visibility)``。
+
+    为什么重试：模型偶尔不按 JSON 回或回空，此时若直接放弃，bot 会自己去读脚本源码、
+    手工拼生图参数重来一遍，一轮被拖长、期间用户私聊排队。
+
+    只在**解析为空**时重试；超长不重试（内容问题，重来一次同样超长），也不循环。
+    模型按约定明确输出 ``{"text": ""}``（没有想分享的事）属于有效决定，不重试。
+    """
+    # 单次 30 秒：这条路径后面还要调一次生图（约 40 秒），两次 30 秒给工具超时留足余量。
+    def _once():
+        raw = (call(prompt, timeout=30, model="sonnet") or "").strip()
+        quota.record_call("moment_text", quota.MOMENT_TEXT_WEIGHT)
+        text, visibility = _parse_moment_output(raw)
+        return text, visibility, _is_explicit_empty(raw)
+
+    text, visibility, explicit_empty = _once()
+    if not text and not explicit_empty:
+        sys.stderr.write("[%s] moment_retry 首次解析为空，重生成一次\n" % (bot_id or "?"))
+        text, visibility, _ = _once()
+    return text, visibility
+
+
+def _is_explicit_empty(raw: str) -> bool:
+    """模型按约定输出了 text 为空串的 JSON（没有想分享的事），而不是解析失败。"""
+    s = raw.strip()
+    if s.startswith("```"):
+        parts = s.split("```")
+        s = parts[1] if len(parts) > 1 else s
+        if s.startswith("json"):
+            s = s[4:]
+    if "{" in s and "}" in s:
+        s = s[s.index("{"): s.rindex("}") + 1]
+    try:
+        d = json.loads(s)
+    except Exception:
+        return False
+    return isinstance(d, dict) and "text" in d and not str(d.get("text") or "").strip()
 
 
 def _parse_moment_output(raw: str) -> tuple:
