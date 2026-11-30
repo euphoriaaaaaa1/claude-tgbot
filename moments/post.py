@@ -268,7 +268,7 @@ def maybe_post_moment(bot_id, bot_cfg, now: datetime, situation, world, wildcard
     # 6. 入库
     metadata = {
         "mood": mood, "mood_factors": mood_factors,
-        "recurring": situation.recurring.name,
+        "recurring": getattr(getattr(situation, "recurring", None), "name", None),
         "sporadic": (situation.sporadic or {}).get("name"),
         "hobby": (situation.hobby or {}).get("name"),
         "wildcard": wildcard.card if wildcard else None,
