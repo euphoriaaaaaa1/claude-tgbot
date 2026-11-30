@@ -83,3 +83,23 @@ def test_未配aux时call_aux与原call_claude等价(monkeypatch):
     text, vis = post._gen_moment_text_with_retry("P", claude_cli.call_aux, "b")
     assert (text, vis) == ("今天的云好看", "public")
     assert seen == [("P", 30, "sonnet")]
+
+
+def test_活动对象为None时整条发圈流程不抛错_入库recurring为None(monkeypatch):
+    """遗留 2：提示词已不读 recurring.name，入库 metadata 也不能读（学期日历契约 3）。"""
+    import types
+    from datetime import datetime
+    monkeypatch.setattr(post, "should_post_moment", lambda *a, **k: (True, "hobby", "test"))
+    monkeypatch.setattr(post.db, "count_moments_today", lambda *a, **k: 0)
+    monkeypatch.setattr(post.db, "list_moments", lambda *a, **k: [])
+    monkeypatch.setattr(post.db, "list_active_obsessions", lambda *a, **k: [])
+    saved = {}
+    monkeypatch.setattr(post.db, "insert_moment",
+                        lambda bot_id, ts, text, image_path, metadata, kind, visibility="public":
+                        saved.update(metadata=metadata, text=text) or 7)
+    monkeypatch.setattr(post, "call_aux", lambda prompt, timeout=None, model=None: OK)
+    sit = types.SimpleNamespace(recurring=None, sporadic=None, hobby=None)
+    mid = post.maybe_post_moment("b", {"persona_summary": "P"}, datetime(2026, 11, 30, 15, 0), sit,
+                                 None, None, 0.5, {}, None, {"moments": {"enabled": True}})
+    assert mid == 7
+    assert saved["text"] == "今天的云好看" and saved["metadata"]["recurring"] is None
