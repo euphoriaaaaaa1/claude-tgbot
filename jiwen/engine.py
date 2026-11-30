@@ -410,21 +410,21 @@ def get_style_guidance(state: State) -> str:
 
     # 心情维度
     if v >= 0.4 and p >= 0:
-        parts.append("轻快，多用感叹号和波浪号")
+        parts.append("轻快")
     elif v <= -0.4 and a >= 0.5:
-        parts.append("烦躁，多用反问")
+        parts.append("烦躁")
     elif v <= -0.4 and a < 0.3:
-        parts.append("话少而平淡，省略号偏多，不用感叹号")
+        parts.append("话少、平淡")
     elif v <= -0.2:
-        parts.append("情绪偏低，语气偏冷，反应略慢")
+        parts.append("情绪较低落、语气较冷淡")
 
     # 沉浸度
     if i >= 0.5:
-        parts.append("在忙，回复偏慢，会提到手头的事")
+        parts.append("在忙，会提到手头的事")
 
     # arousal 高（非负面）
     if a >= 0.6 and v >= 0:
-        parts.append("兴奋，语速快，标点密集")
+        parts.append("兴奋")
 
     if not parts:
         return ""  # 平稳态返空串省 token
