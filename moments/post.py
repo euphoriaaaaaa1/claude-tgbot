@@ -6,6 +6,7 @@
 import os
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import sys
+import hashlib
 import json
 import time
 import traceback
@@ -647,10 +648,12 @@ def _is_explicit_empty(raw: str) -> bool:
 
 
 def _parse_moment_output(raw: str) -> tuple:
-    """容错解析 {text, visibility}。
+    """容错解析 {text, visibility}。三次尝试都失败 → 返回空串（放弃本次发圈），绝不回退成原文。
 
-    LLM 偶尔会在 text 里写未转义的引号，导致严格 json.loads 失败。
-    失败时用 regex 抽出 text/visibility 字段。
+    LLM 偶尔会在 text 里写未转义的引号，导致严格 json.loads 失败；这种"像 JSON 但写坏了"
+    的输出用 regex 兜底抽字段。但模型**没按 JSON 回**时（拒绝语、解释文字、代码块散文、
+    字段名无引号的假 JSON），原文是"模型的解释"不是朋友圈正文——当正文发出去等于把拒绝语
+    当内容发，故一律解析为空串并留下 moment_parse_failed 日志。
     """
     import re
     s = raw.strip()
@@ -680,15 +683,20 @@ def _parse_moment_output(raw: str) -> tuple:
         vis = vis_m.group(1) if vis_m else "public"
         return text, vis
 
-    # 尝试 3：只找 visibility，text 取 raw（去掉 JSON 包装）
+    # 尝试 3：只找带引号的 visibility（当 text 字段缺失/损坏时保留可见性口径）
     vis_m = re.search(r'"visibility"\s*:\s*"(public|private)"', s)
     vis = vis_m.group(1) if vis_m else "public"
 
-    # 还失败：把原文当 text，但去掉 markdown 包装和 JSON 字段名残留
-    text = re.sub(r'^[{]\s*"text"\s*:\s*"', "", s)
-    text = re.sub(r'"\s*,\s*"visibility".*$', "", text, flags=re.DOTALL)
-    text = text.strip().rstrip('"}').strip()
-    return text, vis
+    # 三次都失败：原文不是"朋友圈正文"（是拒绝语/解释文字），放弃本次发圈。
+    # 日志只留长度 + 短指纹（排查用），**不落原文**——模型输出可能含隐私或密钥形态串。
+    sys.stderr.write("[moment_parse_failed] 模型输出不是可用 JSON，放弃本次发圈 len=%d sha=%s\n"
+                     % (len(s), _short_sha(s)))
+    return "", vis
+
+
+def _short_sha(text: str) -> str:
+    """输出指纹（sha256 前 8 位）：日志里用它标识"同一段输出"，替代落原文。"""
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:8]
 
 
 def _trigger_kind(situation, world, wildcard, mood) -> str | None:
