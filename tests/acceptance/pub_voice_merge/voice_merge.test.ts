@@ -345,7 +345,6 @@ test('16_没配音色_降级纯文字_三条文字_语音桥零请求', async ()
 }, 150000)
 
 // ─── 17 ─────────────────────────────────────────────────────────────────────
-// 【未经核实】PEERS_JSON 与同伴口令文件的格式接口文件没有给出，下面 peerEnv() 按推测写，核对后只需改这一处。
 test('17_群聊带引用并配同伴_引用只在第一个气泡_合并语音不带引用_同伴收到语音稿原文', async () => {
   gate()
   const peerReqs: { path: string; headers: Record<string, string>; body: any }[] = []
@@ -362,15 +361,17 @@ test('17_群聊带引用并配同伴_引用只在第一个气泡_合并语音不
     },
   })
   toClose.push({ close: () => { peer.stop(true) } })
-  const peerEnv = (tokenFile: string): Record<string, string> => ({
-    PEERS_JSON: JSON.stringify([{ name: 'peer_bot', username: 'peer_bot', url: `http://127.0.0.1:${peer.port}`, token_file: tokenFile }]),
+  const peerEnv = (channelDir: string): Record<string, string> => ({
+    PEERS_JSON: JSON.stringify([{ name: 'peer_bot', username: 'peer_bot', url: `http://127.0.0.1:${peer.port}` }]),
+    CHANNEL_DIR_PEER_BOT: channelDir,
   })
   const RAW_VOICE = '[开心]甲音\\n\\n[温柔]乙音'   // 字面反斜杠加 n
   const c = await boot({
     preStart: (hh, env) => {
-      const tokenFile = join(hh.base, 'peer.token')
-      writeFileSync(tokenFile, 'peer-token-' + 'c'.repeat(32), { mode: 0o600 })
-      Object.assign(env, peerEnv(tokenFile))
+      const peerChannel = join(hh.base, 'peer_channel')
+      mkdirSync(peerChannel, { recursive: true })
+      writeFileSync(join(peerChannel, '.api-token'), 'peer-token-' + 'c'.repeat(32), { mode: 0o600 })
+      Object.assign(env, peerEnv(peerChannel))
     },
   })
   const r = await c.h.send({ chat_id: GROUP_CHAT, reply_to: 7, text: '甲\n\n乙', voice_text: RAW_VOICE, as_voice: true }, 90000)
