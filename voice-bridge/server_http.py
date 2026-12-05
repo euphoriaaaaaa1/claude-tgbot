@@ -330,8 +330,12 @@ async def synthesize_voice(
     emotion: str = "NEUTRAL",
     instruct: str = "",
     model: str = FISH_MODEL_DEFAULT,
+    chunk_length: int = 100,
 ) -> bytes:
-    """调用 Fish Audio 合成音频，返回 OGG/Opus bytes（Telegram sendVoice 可直用）"""
+    """调用 Fish Audio 合成音频，返回 OGG/Opus bytes（Telegram sendVoice 可直用）。
+
+    chunk_length 照传给 Fish：默认 100（通话、试听要首段快）；/send_voice 传 300。
+    """
     import httpx
     import ormsgpack
 
@@ -360,7 +364,8 @@ async def synthesize_voice(
         "reference_id": voice_id,   # 空则下方剔除 → Fish 用模型默认音色（空串会被 Fish 400 拒掉）
         "format": "mp3",           # 先拿 mp3 再 ffmpeg 转 opus
         "mp3_bitrate": 128,
-        "chunk_length": 100,       # 更小分片 → 首字节更快返回
+        # Fish 文档：chunk_length 按字符计、取值 100–300、默认 200；越大音质越好、首段返回越慢，300 为单个分片上限
+        "chunk_length": chunk_length,
         "normalize": True,
         "latency": "low",          # low 比 balanced 首块再快 ~0.3s；音质略降，不满意改回 balanced
     }
@@ -589,9 +594,12 @@ async def api_send_voice(req: SendVoiceReq):
     """TTS + Telegram sendVoice（绕开 Bun fetch 的 multipart+proxy bug）"""
     import httpx
     try:
+        # 一次回复的语音整条合成（dispatcher 把各段语音连成一条）：分片取上限 300，300 字以内只合成一片、
+        # 片间语气不断开；/synthesize_voice（通话、试听）照旧 100
         ogg = await synthesize_voice(
             req.text, req.voice_id, req.emotion or "NEUTRAL",
             req.instruct or "", req.model or FISH_MODEL_DEFAULT,
+            chunk_length=300,
         )
         t0 = time.time()
         # httpx 自动读取 HTTPS_PROXY / HTTP_PROXY / NO_PROXY 环境变量
