@@ -23,7 +23,7 @@ import { homedir, tmpdir } from 'os'
 import { getManager, unifiedSessionUuid, projectSlug, resolveClaude, killTree } from './worker-manager.ts'
 import { winCmdSpawnSpec } from './win_cmd'
 import { isolationSwitchOff, readSettingsFile, summarySpawnPlan, userSettingsPath } from './worker_isolation'
-import { buildSendPlan } from './send_plan'
+import { buildSendPlan, chunkText, MAX_CHUNK_LIMIT, planVoiceAtEnd } from './send_plan'
 import { classifySendError, describeSendError } from './send_error'
 import { createLinkMonitor, writeLinkState, linkPauseReason, shouldBlockSend, LinkDownError } from './link_state'
 import {
@@ -1732,8 +1732,7 @@ bot.on('message:sticker', ctx => {
 
 bot.catch(err => process.stderr.write(`dispatcher: handler error: ${err.error}\n`))
 
-// ─── text chunking (for /send) ───────────────────────────────────────
-const MAX_CHUNK_LIMIT = 4096
+// ─── /send 单段发送的等待上限与限流（文字分块 chunkText、MAX_CHUNK_LIMIT 在 send_plan.ts）────
 /** 单段发送的最长等待：超过它就不再同步死等（调用方 MCP 60s 超时，等下去必然被判超时 → AI 重发） */
 const MAX_RETRY_WAIT_MS = 25_000
 // /send 单段发送的最大尝试次数（循环上界与日志文案共用此值，勿再写死 3）
@@ -1746,6 +1745,8 @@ class RateLimited extends Error {
 // ─── H-16/H-17：/send 幂等台账与耗时上界 ─────────────────────────────
 /** 整条 /send 请求的总耗时上界：到界停止后续段、未发段记 timeout（r1 审查 16）。 */
 const SEND_TOTAL_BUDGET_MS = 60_000
+/** 双语模式合并语音的单独时限：实际取它与总预算剩余中较小者，防语音桥卡住时吃光剩余预算、让其后文件段全记 timeout。 */
+const VOICE_STEP_TIMEOUT_MS = 30_000
 /** 幂等台账：TTL 10 分钟、上限 100 条（LRU 挤出最旧）。 */
 const BATCH_TTL_MS = 10 * 60 * 1000
 const BATCH_MAX = 100
@@ -1802,24 +1803,6 @@ function isReplyRefError(e: unknown): boolean {
   return /to be replied not found|reply message not found|replied message not found/i.test(d)
 }
 
-function chunkText(text: string, limit: number, mode: 'length' | 'newline'): string[] {
-  if (text.length <= limit) return [text]
-  const out: string[] = []
-  let rest = text
-  while (rest.length > limit) {
-    let cut = limit
-    if (mode === 'newline') {
-      const para = rest.lastIndexOf('\n\n', limit)
-      const line = rest.lastIndexOf('\n', limit)
-      const space = rest.lastIndexOf(' ', limit)
-      cut = para > limit / 2 ? para : line > limit / 2 ? line : space > 0 ? space : limit
-    }
-    out.push(rest.slice(0, cut))
-    rest = rest.slice(cut).replace(/^\n+/, '')
-  }
-  if (rest) out.push(rest)
-  return out
-}
 const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp'])
 
 // 手工缓冲 multipart 发文件到 Telegram。
@@ -2183,15 +2166,20 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
           : (wantVoice ? stripMentions(String(body.text ?? '')) : '')
         const promiseIds = sanitizePromiseIds(body.promise_ids)
         const access = loadAccess()
-        const limit = Math.max(1, Math.min(access.textChunkLimit ?? MAX_CHUNK_LIMIT, MAX_CHUNK_LIMIT))
+        // 单条上限只在这里规整一次，chunkText 与语音选段（planVoiceAtEnd）共用这一个值，两边才切得出同样的气泡：
+        // textChunkLimit 写成非数字时 Math.min 得 NaN（chunkText 拿 NaN 会整段不切），回到 MAX_CHUNK_LIMIT；
+        // 再向下取整（选段只认正整数上限；chunkText 对小数上限的切法与取整后相同）
+        const clampedLimit = Math.max(1, Math.min(access.textChunkLimit ?? MAX_CHUNK_LIMIT, MAX_CHUNK_LIMIT))
+        const limit = Math.floor(Number.isFinite(clampedLimit) ? clampedLimit : MAX_CHUNK_LIMIT)
         const mode = access.chunkMode ?? 'length'
         const replyMode = access.replyToMode ?? 'first'
         // [[图N]] 标记：让图片能插在文字气泡中间发。无标记时 plan = 全部文字 + 图片压尾，
-        // 与旧行为逐字节一致。展开成 chunk 粒度的发送序列后，文字项照旧走分段/打字延迟/
-        // 语音配对，图片项在它标记的位置发出。
+        // 与旧行为逐字节一致。展开成 chunk 粒度的发送序列后，文字项照旧走分段/打字延迟，
+        // 图片项在它标记的位置发出；双语模式的语音合成一条，在最后一个文字段之后单独发出，不计段。
         const { plan, cleanText } = buildSendPlan(text, files.length)
         type SendItem = { kind: 'text'; chunk: string } | { kind: 'file'; path: string }
         const items: SendItem[] = []
+        // 改这里的切法必须同步改 send_plan.ts 的 voiceForBubbles（两边条数对不上时语音选段走兜底、念全部段）
         for (const it of plan) {
           if (it.kind === 'text') {
             const paragraphs = access.splitOnParagraph
@@ -2204,16 +2192,31 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
             if (f && !fileDrops.dropped.has(it.index)) items.push({ kind: 'file', path: f })
           }
         }
+        // 语音稿按空行切段、去首尾空白（空段保留，按位置与文字段对应）。模型照抄 text 写 voice_text 时会把分段写成
+        // 字面转义，先换成真换行才切得开：先换四字符的 \r\n 再换两字符的 \n（顺序反了会留下字面的 \r）。只作用于语音稿，text 不动。
         const voiceChunks: string[] = asVoice && voiceTextRaw
-          ? voiceTextRaw.split('\n\n').map(s => s.trim())
+          ? voiceTextRaw.replaceAll('\\r\\n', '\n').replaceAll('\\n', '\n').split('\n\n').map(s => s.trim())
           : []
+        // 双语模式（配了音色、语音稿非空）：文字段只发文字；语音合成一条（合并稿），在最后一个文字段处理完之后、
+        // 其后文件段之前单独发出，不计段。纯语音（语音稿为空串）仍在 doText 里逐块念。
+        const dualVoice = asVoice && !!access.voiceId && voiceChunks.length > 0
+        let lastTextN = -1   // items 里最后一个文字项的下标，合并语音在它处理完之后发
+        let textCount = 0
+        items.forEach((it, n) => { if (it.kind === 'text') { lastTextN = n; textCount++ } })
+        let mergedVoiceText = ''
+        if (dualVoice) {
+          const vp = planVoiceAtEnd(text, files.length, !!access.splitOnParagraph, voiceChunks, limit, mode, textCount)
+          // 兜底只影响念哪几段、文字照发；日志只记条数或错误名，不带正文
+          if (vp.fallback) process.stderr.write(`dispatcher[${BOT_NAME}]: 语音选段${vp.fallback}，改为念全部段\n`)
+          mergedVoiceText = vp.voices[textCount - 1] ?? ''
+        }
         const sentIds: number[] = []
         const dropped: { index: number; reason: string }[] = []
         // 契约（INTERFACE.md §POST /send）：逐计划段回执，顺序与 message_ids 一致。
         // 只含索引/成败/消息号/段类型/原因码，绝不含正文、路径或令牌。
         type SendPart = { index: number; ok: boolean; message_id: number | null; kind: 'text' | 'file'; reason: string | null }
         const parts: SendPart[] = []
-        let sent = 0        // 成功送达的"计划段"数（一个 item 计 1，语音配对的双发也只计 1）
+        let sent = 0        // 成功送达的"计划段"数（一个 item 计 1；双语模式的合并语音不计段）
         const delay = access.splitOnParagraph ? (access.paragraphDelay ?? 0) : 0
 
         // H-16/H-17：单段发送 —— 引用失败去引用重发一次；返回最终成败与归类原因（绝不回显正文）。
@@ -2262,9 +2265,10 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
             return { ok: false, reason: segmentReason(e), ids: [] }
           }
         }
-        const doText = async (t: string, i: number, shouldReplyTo: boolean): Promise<{ ok: boolean; reason?: string; ids: number[]; cls?: string }> => {
+        // 双语模式的文字段不在这里发语音，直接走末尾的纯文字路径（成败与失败分类只看文字）；语音由 sendMergedVoice 单独发
+        const doText = async (t: string, shouldReplyTo: boolean): Promise<{ ok: boolean; reason?: string; ids: number[]; cls?: string }> => {
           const replyParams = shouldReplyTo ? { message_id: replyTo! } : undefined
-          if (asVoice) {
+          if (asVoice && !dualVoice) {
             // 语音桥那头同样要连 Telegram，线路已知不通时不调桥、不回退文字
             if (LINK_GATE_ON && linkMonitor.isDown()) return { ok: false, reason: 'link_down', ids: [] }
             const voiceId = access.voiceId
@@ -2273,12 +2277,9 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
               const r = await sendText(t, replyParams)
               return r.ok ? { ok: true, ids: [r.id] } : { ok: false, reason: r.reason, ids: [], cls: r.cls }
             }
-            const hasDual = voiceChunks.length > 0
-            const ttsText = hasDual ? (voiceChunks[i] ?? '') : t
-            const skipVoice = !ttsText || ttsText.trim() === ''
+            // 纯语音（语音稿为空串）：这一块文字就是语音稿，逐块念、不发文字；语音失败回退为文字
             const ids: number[] = []
-            if (hasDual) { const r = await sendText(t, replyParams); if (r.ok) ids.push(r.id) }
-            if (!skipVoice) {
+            if (t.trim() !== '') {
               // 失败原因码只进日志：非 2xx（含 3xx）记 http_<状态码>，请求或解析抛错只记错误名
               let failCode: string | null = null
               try {
@@ -2291,11 +2292,11 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
                   body: JSON.stringify({
                     bot_token: bot.token,
                     chat_id: chatId,
-                    text: ttsText,
+                    text: t,
                     voice_id: voiceId,
                     emotion: voiceEmotion,
                     instruct: voiceInstruct,
-                    reply_to_message_id: (shouldReplyTo && !hasDual) ? replyTo : undefined,
+                    reply_to_message_id: shouldReplyTo ? replyTo : undefined,
                   }),
                 })
                 if (vResp.ok) {
@@ -2306,9 +2307,8 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
                 failCode = logSafeErrorName(e)
               }
               if (failCode !== null) {
-                process.stderr.write(`dispatcher[${BOT_NAME}]: send_voice 失败(${failCode})，` +
-                  (hasDual ? '文本已在，跳过这条语音\n' : '回退为文本发送\n'))
-                if (!hasDual) { const r = await sendText(ttsText, replyParams); if (r.ok) ids.push(r.id) }
+                process.stderr.write(`dispatcher[${BOT_NAME}]: send_voice 失败(${failCode})，回退为文本发送\n`)
+                const r = await sendText(t, replyParams); if (r.ok) ids.push(r.id)
               }
             }
             return ids.length > 0 ? { ok: true, ids } : { ok: false, reason: 'network', ids: [] }
@@ -2318,7 +2318,8 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
         }
 
         // 补发视图（不进回包）：与 parts 同序同号，区分「确定没发出」与「状态不明」，供 resendRecord 用。
-        // 纯语音（有 voiceId、没有 voice_text 配对）记 voice；有配对时按文字段算；语音路径的失败一律状态不明
+        // 纯语音（有 voiceId、语音稿为空串）记 voice，其失败除 link_down 外一律状态不明；
+        // 双语模式的文字段与纯文字同样按文字自己的结果分类，合并语音不进补发视图
         const resendParts: ResendSendPart[] = []
         const resendSources: PartSource[] = []
         const pureVoice = asVoice && !!access.voiceId && voiceChunks.length === 0
@@ -2334,13 +2335,14 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
           }
         }
 
-        let textIdx = 0   // 只数文字气泡，语音配对和 reply-to-first 都按它算
-        for (let n = 0; n < items.length; n++) {
+        let textIdx = 0   // 只数文字气泡，reply-to-first 按它算
+        // 单项处理：预算已尽被跳过、到界、成功、失败四种结局都在这里记账，返回即该项处理完
+        const sendItem = async (n: number): Promise<void> => {
           if (now() >= deadline) {
             dropped.push({ index: n, reason: 'timeout' })
             parts.push({ index: n, ok: false, message_id: null, kind: items[n].kind, reason: 'timeout' })
             noteResend(n, 'skipped')   // 这段根本没开始
-            continue
+            return
           }   // 预算已尽
           const item = items[n]
           let raced: { timedOut: true } | { timedOut: false; v: { ok: boolean; reason?: string; ids: number[]; cls?: string } }
@@ -2353,13 +2355,13 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
               await new Promise(r => setTimeout(r, delay))
             }
             const shouldReplyTo = replyTo != null && replyMode !== 'off' && (replyMode === 'all' || i === 0)
-            raced = await raceBudget(doText(item.chunk, i, shouldReplyTo), deadline - now())
+            raced = await raceBudget(doText(item.chunk, shouldReplyTo), deadline - now())
           }
           if (raced.timedOut) {
             dropped.push({ index: n, reason: 'timeout' })
             parts.push({ index: n, ok: false, message_id: null, kind: item.kind, reason: 'timeout' })
             noteResend(n, 'unknown')   // 发送中途被预算截断，可能已送达
-            continue
+            return
           }
           if (raced.v.ok) {
             // 出站事实源：第一段成功送出时绑定本轮消费的承诺件（只写一次出站时刻）
@@ -2377,6 +2379,60 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
             else if (reason === 'telegram_4xx') noteResend(n, 'failed', 'rejected')
             else noteResend(n, 'unknown')
           }
+        }
+
+        // 双语模式的合并语音：不计段，不改 parts、dropped、sent、ok、status，不进补发视图，也不碰出站标记；
+        // 成功只把语音号追加进 message_ids。单独计时 min(VOICE_STEP_TIMEOUT_MS, 总预算剩余)，用同一个可注入的 now()，
+        // 到时中止请求（语音桥可能仍在合成并稍后送达）。失败不回退、不补发、不重试，只记一行原因码。
+        const sendMergedVoice = async (): Promise<void> => {
+          if (!mergedVoiceText) return
+          const skip = (why: 'no_text' | 'link_down' | 'budget') => process.stderr.write(`dispatcher[${BOT_NAME}]: send_voice 跳过(${why})\n`)
+          // 一段文字都没发出：回包 502 表示这条回复没送达，单独送一条语音会让回包失真，按 502 重发时语音也会重复
+          if (!parts.some(p => p.kind === 'text' && p.ok)) { skip('no_text'); return }
+          if (LINK_GATE_ON && linkMonitor.isDown()) { skip('link_down'); return }
+          const msLeft = deadline - now()
+          if (msLeft <= 0) { skip('budget'); return }
+          const ctrl = new AbortController()
+          let timedOut = false
+          const timer = setTimeout(() => { timedOut = true; ctrl.abort() }, Math.min(VOICE_STEP_TIMEOUT_MS, msLeft))
+          // 原因码：非 2xx（含 3xx）记 http_<状态码>；请求抛错记错误名；2xx 但回包不是 JSON 或没有整数 message_id 记 bad_body
+          let failCode: string | null = null
+          try {
+            // 与纯语音同一个校验过的回环地址、同样不跟随重定向；合并语音不带引用（请求体没有 reply_to_message_id 键）
+            const vResp = await fetch(VOICE_BRIDGE_SEND_URL, {
+              method: 'POST',
+              redirect: 'manual',
+              signal: ctrl.signal,
+              headers: { 'Content-Type': 'application/json', ...voiceBridgeAuthHeaders() },
+              body: JSON.stringify({
+                bot_token: bot.token,
+                chat_id: chatId,
+                text: mergedVoiceText,
+                voice_id: access.voiceId,
+                emotion: voiceEmotion,
+                instruct: voiceInstruct,
+              }),
+            })
+            if (!vResp.ok) failCode = `http_${vResp.status}`
+            else {
+              const id = await vResp.json().then((b: any) => b?.message_id, () => undefined)
+              if (Number.isInteger(id)) sentIds.push(id)
+              else failCode = 'bad_body'
+            }
+          } catch (e) {
+            failCode = logSafeErrorName(e)
+          } finally {
+            clearTimeout(timer)
+          }
+          // 到时中止：截断落在建连、等回包还是读正文，都记 timeout
+          if (failCode !== null && timedOut) failCode = 'timeout'
+          if (failCode !== null) process.stderr.write(`dispatcher[${BOT_NAME}]: send_voice 失败(${failCode})，文本已在，跳过这条语音\n`)
+        }
+
+        for (let n = 0; n < items.length; n++) {
+          await sendItem(n)
+          // 合并语音在最后一个文字段处理完（成功、失败、到界、预算已尽被跳过都算）之后、其后文件段之前发一次
+          if (n === lastTextN) await sendMergedVoice()
         }
         // （旧的"图片统一压尾"循环已并入上方计划循环：无标记时行为不变，仍是压尾）
         // Peer inject (groups only; fire-and-forget). Bypass Telegram's
