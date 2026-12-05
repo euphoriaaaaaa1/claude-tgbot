@@ -661,7 +661,7 @@ def _parse_moment_output(raw: str) -> tuple:
         s = s.split("```")[1]
         if s.startswith("json"): s = s[4:]
         s = s.strip().rstrip("`").strip()
-    if "{" in s:
+    if "{" in s and "}" in s:
         s = s[s.index("{"): s.rindex("}") + 1]
 
     # 尝试 1：标准 JSON 解析
