@@ -654,6 +654,9 @@ def _parse_moment_output(raw: str) -> tuple:
     的输出用 regex 兜底抽字段。但模型**没按 JSON 回**时（拒绝语、解释文字、代码块散文、
     字段名无引号的假 JSON），原文是"模型的解释"不是朋友圈正文——当正文发出去等于把拒绝语
     当内容发，故一律解析为空串并留下 moment_parse_failed 日志。
+
+    有左花括号、没有右花括号的输出是被截断的：生成没完成，可见性不可信（截断点可能落在
+    "visibility": "pri 里，抽正文会让可见性回落成 public），所以整段按解析失败处理。
     """
     import re
     s = raw.strip()
@@ -661,6 +664,9 @@ def _parse_moment_output(raw: str) -> tuple:
         s = s.split("```")[1]
         if s.startswith("json"): s = s[4:]
         s = s.strip().rstrip("`").strip()
+    # 截断输出：不截取、不做尝试 1 与 2，整段按解析失败处理（原因见文档字符串）
+    if "{" in s and "}" not in s:
+        return _moment_parse_failed(s)
     if "{" in s and "}" in s:
         s = s[s.index("{"): s.rindex("}") + 1]
 
@@ -683,11 +689,17 @@ def _parse_moment_output(raw: str) -> tuple:
         vis = vis_m.group(1) if vis_m else "public"
         return text, vis
 
+    return _moment_parse_failed(s)
+
+
+def _moment_parse_failed(s: str) -> tuple:
+    """解析失败的唯一出口：返回 ("", 可见性)，并记一行不含原文的 moment_parse_failed 日志。"""
+    import re
     # 尝试 3：只找带引号的 visibility（当 text 字段缺失/损坏时保留可见性口径）
     vis_m = re.search(r'"visibility"\s*:\s*"(public|private)"', s)
     vis = vis_m.group(1) if vis_m else "public"
 
-    # 三次都失败：原文不是"朋友圈正文"（是拒绝语/解释文字），放弃本次发圈。
+    # 三次都失败（拒绝语、解释文字等）或输出被截断：原文不能当朋友圈正文，放弃本次发圈。
     # 日志只留长度 + 短指纹（排查用），**不落原文**——模型输出可能含隐私或密钥形态串。
     sys.stderr.write("[moment_parse_failed] 模型输出不是可用 JSON，放弃本次发圈 len=%d sha=%s\n"
                      % (len(s), _short_sha(s)))
