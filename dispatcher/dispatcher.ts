@@ -82,6 +82,15 @@ if (!TELEGRAM_API_BASE.ok) {
   process.exit(1)
 }
 const TELEGRAM_FILE_ROOT = TELEGRAM_API_BASE.apiRoot ?? 'https://api.telegram.org'
+// 语音桥地址的测试接缝：/send 发给语音桥的 send_voice 请求体带 bot 令牌，所以复用上面 Telegram 接缝同一套
+// 回环校验（telegramApiBase 虽以 Telegram 命名，这里也用于语音桥地址）。没设时照旧连 127.0.0.1:7788，线上行为不变；
+// 设了但不合规（空串也算设了）拒绝启动，提示不回显取值，取值也不进日志与回包。
+const VOICE_BRIDGE_BASE = telegramApiBase(process.env.DISPATCHER_VOICE_BRIDGE_URL)
+if (!VOICE_BRIDGE_BASE.ok) {
+  process.stderr.write('dispatcher: DISPATCHER_VOICE_BRIDGE_URL 不合规（只收 http://127.0.0.1:<端口>），拒绝启动\n')
+  process.exit(1)
+}
+const VOICE_BRIDGE_SEND_URL = (VOICE_BRIDGE_BASE.apiRoot ?? 'http://127.0.0.1:7788') + '/send_voice'
 
 // ─── peer dispatchers (for bot-to-bot cross-inject; groups only) ─────
 type PeerConfig = { name: string; url: string; username: string }
@@ -1758,6 +1767,11 @@ function ledgerStore(led: Ledger, id: string, status: number, text: string, now:
   }
 }
 
+/** 日志用的错误名：只留字母、数字、下划线，截 32 字符；不取错误消息（可能带地址、回包或正文）。 */
+function logSafeErrorName(e: unknown): string {
+  return String(e instanceof Error ? e.name : '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32) || 'unknown'
+}
+
 /** 段失败原因归类（契约 11 的固定集合）。绝不回显错误正文（防用户正文/令牌外泄）。 */
 function segmentReason(e: unknown): string {
   if (e instanceof LinkDownError) return 'link_down'   // 线路已知不通，发前就拦下，确定没发出
@@ -2265,9 +2279,14 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
             const ids: number[] = []
             if (hasDual) { const r = await sendText(t, replyParams); if (r.ok) ids.push(r.id) }
             if (!skipVoice) {
+              // 失败原因码只进日志：非 2xx（含 3xx）记 http_<状态码>，请求或解析抛错只记错误名
+              let failCode: string | null = null
               try {
-                const vResp = await fetch('http://127.0.0.1:7788/send_voice', {
+                // 只发往启动时校验过的回环地址；redirect: 'manual' 让 3xx 不跟随（默认跟随会把带 bot 令牌的
+                // POST 正文转发给 Location 指向的地址），按非 2xx 走失败分支
+                const vResp = await fetch(VOICE_BRIDGE_SEND_URL, {
                   method: 'POST',
+                  redirect: 'manual',
                   headers: { 'Content-Type': 'application/json', ...voiceBridgeAuthHeaders() },
                   body: JSON.stringify({
                     bot_token: bot.token,
@@ -2279,11 +2298,15 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
                     reply_to_message_id: (shouldReplyTo && !hasDual) ? replyTo : undefined,
                   }),
                 })
-                if (!vResp.ok) throw new Error(`voice-bridge ${vResp.status}`)
-                const { message_id } = await vResp.json() as { message_id: number }
-                ids.push(message_id)
+                if (vResp.ok) {
+                  const { message_id } = await vResp.json() as { message_id: number }
+                  ids.push(message_id)
+                } else failCode = `http_${vResp.status}`
               } catch (e) {
-                process.stderr.write(`dispatcher[${BOT_NAME}]: send_voice 失败(${String(e).slice(0, 120)})，` +
+                failCode = logSafeErrorName(e)
+              }
+              if (failCode !== null) {
+                process.stderr.write(`dispatcher[${BOT_NAME}]: send_voice 失败(${failCode})，` +
                   (hasDual ? '文本已在，跳过这条语音\n' : '回退为文本发送\n'))
                 if (!hasDual) { const r = await sendText(ttsText, replyParams); if (r.ok) ids.push(r.id) }
               }
