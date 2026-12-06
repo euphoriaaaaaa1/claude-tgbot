@@ -85,6 +85,8 @@ const TELEGRAM_FILE_ROOT = TELEGRAM_API_BASE.apiRoot ?? 'https://api.telegram.or
 // 语音桥地址的测试接缝：/send 发给语音桥的 send_voice 请求体带 bot 令牌，所以复用上面 Telegram 接缝同一套
 // 回环校验（telegramApiBase 虽以 Telegram 命名，这里也用于语音桥地址）。没设时照旧连 127.0.0.1:7788，线上行为不变；
 // 设了但不合规（空串也算设了）拒绝启动，提示不回显取值，取值也不进日志与回包。
+// 校验只管目标地址：请求仍走 Bun fetch，进程环境设了 http_proxy/HTTP_PROXY 且启动时 NO_PROXY/no_proxy 不含 127.0.0.1 时，
+// 请求（含 bot 令牌、语音桥令牌、语音稿）会先交给该代理（Bun 1.3.11 实测：fetch 的 proxy 选项与运行中改环境变量都关不掉；all_proxy 未测）。
 const VOICE_BRIDGE_BASE = telegramApiBase(process.env.DISPATCHER_VOICE_BRIDGE_URL)
 if (!VOICE_BRIDGE_BASE.ok) {
   process.stderr.write('dispatcher: DISPATCHER_VOICE_BRIDGE_URL 不合规（只收 http://127.0.0.1:<端口>），拒绝启动\n')
@@ -2283,8 +2285,8 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
               // 失败原因码只进日志：非 2xx（含 3xx）记 http_<状态码>，请求或解析抛错只记错误名
               let failCode: string | null = null
               try {
-                // 只发往启动时校验过的回环地址；redirect: 'manual' 让 3xx 不跟随（默认跟随会把带 bot 令牌的
-                // POST 正文转发给 Location 指向的地址），按非 2xx 走失败分支
+                // 目标只能是启动时校验过的回环地址（带代理变量时会先经代理，见 VOICE_BRIDGE_BASE 处的说明）；
+                // redirect: 'manual' 让 3xx 不跟随（默认跟随会把带 bot 令牌的 POST 正文转发给 Location 指向的地址），按非 2xx 走失败分支
                 const vResp = await fetch(VOICE_BRIDGE_SEND_URL, {
                   method: 'POST',
                   redirect: 'manual',
@@ -2398,7 +2400,7 @@ async function handleApiRequest(req: Request, apiToken: string, boundPort: numbe
           // 原因码：非 2xx（含 3xx）记 http_<状态码>；请求抛错记错误名；2xx 但回包不是 JSON 或没有整数 message_id 记 bad_body
           let failCode: string | null = null
           try {
-            // 与纯语音同一个校验过的回环地址、同样不跟随重定向；合并语音不带引用（请求体没有 reply_to_message_id 键）
+            // 与纯语音同一个校验过的回环地址（代理情形同样见 VOICE_BRIDGE_BASE 处的说明）、同样不跟随重定向；合并语音不带引用（请求体没有 reply_to_message_id 键）
             const vResp = await fetch(VOICE_BRIDGE_SEND_URL, {
               method: 'POST',
               redirect: 'manual',
