@@ -89,7 +89,7 @@ CLAUDE_CAPABILITIES = {
     "bot.token_handoff": True,
     "bot.features": True,
     "bot.groups_discovered": True,
-    "bot.create.relationship": False,
+    "bot.create.relationship": True,   # 约定 v1.7 5.18.1：新建收关系初始值、建 bot 即写 relationship.json
 }
 
 DSH_CAPABILITIES = {
