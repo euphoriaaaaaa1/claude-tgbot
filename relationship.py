@@ -46,20 +46,30 @@ def default_stats(profile: str = "established") -> dict:
 
 
 def load(bot_dir: str, profile: str = "established") -> dict:
-    """读 relationship.json；不存在则返回该 profile 的默认(不落盘)。"""
+    """读 relationship.json。缺文件=新 bot 起步值（陌生人 5/5/0/85，不落盘）；profile 只管文件在但读不出、解析或转换失败时的整份回落。"""
     try:
         with open(_path(bot_dir), encoding="utf-8") as f:
             d = json.load(f)
         return {k: _clamp(d.get(k, default_stats(profile)[k])) for k in STATS}
+    except FileNotFoundError:
+        return default_stats("stranger")
     except Exception:
         return default_stats(profile)
 
 
-def save(bot_dir: str, stats: dict) -> None:
-    """写回数值 + 派生的 stage/prompt_snippet(供 worker 读)。原子落地。"""
+def snapshot(stats: dict) -> dict:
+    """关系文件的完整内容：四个数(夹到 0-100) + 派生的 stage/prompt_snippet/updated_ts。
+
+    tick 写回与新建 bot 写初始文件共用这一份派生逻辑。
+    """
     s = {k: _clamp(stats.get(k, 0)) for k in STATS}
     stage, snippet = describe(s)
-    out = {**s, "stage": stage, "prompt_snippet": snippet, "updated_ts": int(time.time())}
+    return {**s, "stage": stage, "prompt_snippet": snippet, "updated_ts": int(time.time())}
+
+
+def save(bot_dir: str, stats: dict) -> None:
+    """写回数值 + 派生的 stage/prompt_snippet(供 worker 读)。原子落地。"""
+    out = snapshot(stats)
     p = _path(bot_dir)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     tmp = p + ".tmp"
