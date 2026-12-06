@@ -34,6 +34,7 @@ import { photoDeliveryKeyFromMeta } from './photo_mode'
 import { planInboxBatch, readInboxMeta } from './inbox_names'
 import { escapeChannelAttr, escapeChannelWrapper } from './channel_wrap'
 import { winCmdSpawnSpec, probeClaudeWin } from './win_cmd'
+import { readFeatures, featureOn } from './features'
 import {
   globalSettingsEnv, isolationInitCheck, isolationLogLine, isolationSwitchOff, overlayEnv, prepareWorkerIsolation,
   readSettingsFile, userSettingsPath, workerSpawnArgs, type InitFailReason, type PrepareDegraded, type PrepareOk,
@@ -1795,10 +1796,11 @@ export class WorkerManager {
     inboundState = applyInboundMarks(inboundState, chatIdStr, meta, tsMs)
     const timePrefix = buildTimePrefix(tsMs, prevHuman)
     rememberInboundTs(chatIdStr, tsMs)
-    // 关系数值提示：私聊与群聊（真人消息与导演点名）都带，其他 bot 转来的发言不带
+    // 关系数值提示：私聊与群聊（真人消息与导演点名）都带，其他 bot 转来的发言不带。
+    // 关系进展关着不带；features.json 缺键按 default、读不出按关（见 features.ts 文件头）
     const isHumanPrivate = !isBotSender && scene === 'private'
     let relPrefix = ''
-    if (!isBotSender) {
+    if (!isBotSender && featureOn(readFeatures(CHANNEL_DIR).features, 'relationship')) {
       try {
         const d = JSON.parse(readFileSync(join(CHANNEL_DIR, 'relationship.json'), 'utf8'))
         if (typeof d.prompt_snippet === 'string' && d.prompt_snippet) relPrefix = `${d.prompt_snippet}\n\n`
