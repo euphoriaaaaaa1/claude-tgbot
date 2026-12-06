@@ -21,8 +21,8 @@ from .base import (AdapterError, AdapterUnavailable, BAD_ARCHIVE_ID, BAD_SHELL_M
                    CONFIRM_RULE, ENABLED_TYPE_MESSAGE, PERSONA_BOTH_MESSAGE, PERSONA_TEMPLATE_MISSING,
                    PERSONA_TEXT_MESSAGE, PROFILE_SAVED, PROFILE_UNCHANGED, TTS_MODELS, UNAVAILABLE_TEXT,
                    VOICE_ID_RE, VOICE_KEYS, chat_id_error, display_name_error, language_error,
-                   new_bot_id_error, person_of, polling_of, same_bot, shell_meta_ok, valid_archive_id,
-                   valid_bot_id)
+                   new_bot_id_error, person_of, polling_of, relationship_init, same_bot, shell_meta_ok,
+                   valid_archive_id, valid_bot_id)
 from .guard import TOKEN_FORMAT_MESSAGE, TOKEN_RE, SecretToken, scrub
 
 _log = logging.getLogger(__name__)
@@ -606,7 +606,9 @@ CREATE_TTS_MODELS = ("s1", "s2-pro", "s2.1-pro", "s2.1-pro-free", "drama-3")
 CREATE_ID_RULE = "小写字母开头，只含小写字母、数字、下划线，2 到 32 个字符"
 CREATE_BODY_KEYS = frozenset(("backend", "bot_id", "display_name", "telegram_token", "chat_id",
                               "persona_template", "persona_text", "voice", "enabled",
-                              "confirm_other_side_unknown", "features"))
+                              "confirm_other_side_unknown", "features", "relationship"))
+# 目标底层能力表没有 bot.create.relationship:true 却带了关系初始值时的 fields 文案（壳自己的文案，全仓只在这里定义）
+NO_CREATE_RELATIONSHIP = "这个底层还不收关系初始值"
 FEATURES_FIELD_MESSAGE = "features 必须是八项功能的布尔对象或键数组"
 FEATURE_KEYS = ("voice", "image", "stickers", "moments", "proactive", "life", "relationship", "groups")
 CREATE_STARTED = "已新建并启动"
@@ -767,6 +769,12 @@ def validate_create_body(ad, body: dict):
         features = _clean_create_features(body.get("features"))
         if features is None:
             fields["features"] = FEATURES_FIELD_MESSAGE
+    relationship = {}
+    if "relationship" in body:
+        # 规整后只留给了的键（JSON 整数）；null、{}、给了的键全为 null 都视为没给
+        relationship, err = relationship_init(body.get("relationship"))
+        if err:
+            fields["relationship"] = err
     enabled = body.get("enabled", True)
     if not isinstance(enabled, bool):
         fields["enabled"] = "enabled 必须是 true 或 false"
@@ -783,6 +791,9 @@ def validate_create_body(ad, body: dict):
         spec["voice"] = voice
     if features is not None and getattr(ad, "backend", "") == "claude":
         spec["features"] = features
+    # 关系初始值两种底层都转发（不套上面只给 claude 的条件）；底层收不收由 start_create 的能力门把关
+    if relationship:
+        spec["relationship"] = relationship
     return spec, token, confirm
 
 
@@ -818,7 +829,8 @@ def check_token(token_text, rate_key: str) -> dict:
 def create_form() -> dict:
     backends, templates = [], {}
     for name in registry.enabled_backends():
-        entry = {"backend": name, "label": registry.label(name), "can_create": False, "reason": ""}
+        entry = {"backend": name, "label": registry.label(name), "can_create": False, "reason": "",
+                 "create_relationship": False}
         ad, caps = None, {}
         try:
             ad = registry.adapter(name)
@@ -828,6 +840,8 @@ def create_form() -> dict:
                 entry["reason"] = NO_CREATE
             else:
                 entry["can_create"] = True
+            # 页面只从这里得知能力：严格为 true 才显示关系初始值三个框、才在新建体里带 relationship
+            entry["create_relationship"] = caps.get("bot.create.relationship") is True
         except AdapterUnavailable as e:
             entry["reason"] = e.message or UNAVAILABLE_TEXT.get(e.status, UNAVAILABLE_TEXT["error"])
         except AdapterError as e:
@@ -866,6 +880,10 @@ def start_create(body: dict, rate_key: str) -> str:
     if caps.get("bot.create") is not True:
         raise Reject("unsupported", 501, UNSUPPORTED_MESSAGE)
     spec, token, confirm = validate_create_body(ad, body)
+    # 能力门：格式全对后、受理期查重之前（否则另一边连不上时用户要先确认、重发后才看到这句）。
+    # 以受理时现读的 caps 为准，不把底层不认的键发过去，也不静默丢掉用户填的数。
+    if "relationship" in spec and caps.get("bot.create.relationship") is not True:
+        raise Reject("invalid", 422, "入参不合规", {"relationship": NO_CREATE_RELATIONSHIP})
     _precheck_create_exists(backend, spec["bot_id"], confirm)
     try:
         lock = ops.acquire(ops.new_op_id("create"), persons=(spec["bot_id"],))
