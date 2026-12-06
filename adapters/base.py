@@ -60,6 +60,7 @@ CAPABILITY_KEYS = (
     "bot.token_handoff",
     "bot.features",
     "bot.groups_discovered",
+    "bot.create.relationship",
 )
 
 # 两边的占位能力表（T13/T14 按真实实现更新）。claude 侧不做 graceful 之外的导入，
@@ -88,6 +89,7 @@ CLAUDE_CAPABILITIES = {
     "bot.token_handoff": True,
     "bot.features": True,
     "bot.groups_discovered": True,
+    "bot.create.relationship": False,
 }
 
 DSH_CAPABILITIES = {
@@ -114,6 +116,7 @@ DSH_CAPABILITIES = {
     "bot.token_handoff": True,
     "bot.features": True,
     "bot.groups_discovered": True,
+    "bot.create.relationship": True,   # dsh 真实能力以 GET /meta 为准
 }
 
 # 能力不满足时的固定文案（与壳的 501 文案一致）
@@ -240,6 +243,45 @@ def chat_id_error(value):
     if not isinstance(value, str) or CHAT_ID_RE.fullmatch(value) is None:
         return CHAT_ID_MESSAGE
     return None
+
+
+# 新建带关系初始值（约定 v1.7 5.18.1）：壳与 claude 适配器共用这一份规则；三句文案逐字照约定，不回显值与陌生键名。
+RELATIONSHIP_KEYS = ("affection", "trust", "desire")
+RELATIONSHIP_NOT_OBJECT = "relationship 要是对象，只能有 affection、trust、desire 三个键"
+RELATIONSHIP_BAD_KEY = "relationship 只能有 affection、trust、desire 三个键（精力不能填，固定 85）"
+RELATIONSHIP_BAD_VALUE = "relationship.{} 必须是 0-100 的整数"
+RELATIONSHIP_DIGITS_RE = re.compile(r"[0-9]{1,20}")   # 只认半角；str.isdigit() 会收全角数字
+
+
+def relationship_init(value):
+    """校验新建体的 relationship，返回 (clean, err)。
+
+    clean 只含给了且合规的键（值为 int），缺键、None 取默认由写文件处合并；err 为约定三句之一或 None。
+    """
+    if value is None:
+        return {}, None
+    if not isinstance(value, dict):
+        return {}, RELATIONSHIP_NOT_OBJECT
+    if any(key not in RELATIONSHIP_KEYS for key in value):
+        return {}, RELATIONSHIP_BAD_KEY
+    clean = {}
+    for key in RELATIONSHIP_KEYS:
+        raw = value.get(key)
+        if raw is None:
+            continue
+        number = None
+        if isinstance(raw, bool):          # bool 是 int 的子类，必须先拒
+            number = None
+        elif isinstance(raw, int):
+            number = raw
+        elif isinstance(raw, str):
+            text = raw.strip()
+            if RELATIONSHIP_DIGITS_RE.fullmatch(text):
+                number = int(text)
+        if number is None or not 0 <= number <= 100:
+            return {}, RELATIONSHIP_BAD_VALUE.format(key)
+        clean[key] = number
+    return clean, None
 
 
 def display_name_error(value):
