@@ -27,7 +27,7 @@ import platform_services
 from . import claude_files, claude_proc
 from .base import (AdapterError, LifecycleError, chat_id_error, display_name_error, new_bot_id_error,
                    NEW_BOT_ID_MESSAGE, NEW_BOT_ID_RE, PERSONA_BOTH_MESSAGE, PERSONA_TEMPLATE_MISSING,
-                   PERSONA_TEXT_MESSAGE)
+                   PERSONA_TEXT_MESSAGE, relationship_init)
 from .guard import SecretToken
 
 PORT_FIRST, PORT_LAST = 17806, 17849
@@ -42,7 +42,7 @@ TRASH_SUFFIX = "新建撤回"
 TEMPLATE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 SPEC_KEYS = frozenset(("bot_id", "person", "display_name", "telegram_username", "telegram_user_id",
                        "chat_id", "enabled", "persona_template", "persona_text", "voice", "purpose", "op_id",
-                       "features", "telegram_token", "confirm_other_side_unknown"))
+                       "features", "telegram_token", "confirm_other_side_unknown", "relationship"))
 # claude 侧不收这两个键（3.4.2 A）；出现就整单拒绝
 REJECTED_SPEC_KEYS = ("fish_api_key", "port")
 
@@ -356,7 +356,14 @@ def _validate_spec(spec, token) -> dict:
     features = spec.get("features")
     if features is not None and not isinstance(features, dict):
         raise AdapterError("invalid", 422, "features 必须是功能文档")
+    # 关系初始值：只留给了且合规的键；默认值与精力 85 在写文件时合并，所以规整后的 spec 再校验一次仍合规
+    relationship_clean, err = relationship_init(spec.get("relationship"))
+    if err:
+        raise AdapterError("invalid", 422, err)
     clean = dict(spec)
+    clean.pop("relationship", None)
+    if relationship_clean:
+        clean["relationship"] = relationship_clean
     clean.update(bot_id=bot_id, person=spec.get("person") or bot_id, display_name=display_name.strip(),
                  chat_id=chat_text, enabled=spec.get("enabled", True), purpose=purpose,
                  telegram_username=username, telegram_user_id=user_id)
@@ -452,6 +459,13 @@ def _write_payload(payload: str, spec: dict, token: SecretToken, channel: str, c
         _write_text(os.path.join(payload, "features.json"),
                     json.dumps(features, ensure_ascii=True, indent=2) + "\n", 0o600)
 
+    # 关系文件：不管 features 勾没勾都写；没给的项按陌生人起步，精力固定 85。
+    # 只写进暂存 payload，不调 relationship.save：它的路径写死 ~/.claude/channels、不认 ctx，会绕过暂存与撤回。
+    import relationship
+    stats = {**relationship.DEFAULTS_STRANGER, **(spec.get("relationship") or {})}
+    _write_text(os.path.join(payload, "relationship.json"),
+                json.dumps(relationship.snapshot(stats), ensure_ascii=False, indent=2) + "\n", 0o600)
+
     skills_src = os.path.join(paths, "skills") if paths else None
     if skills_src and os.path.isdir(skills_src) and not os.path.islink(skills_src):
         for name in sorted(os.listdir(skills_src)):
@@ -499,7 +513,7 @@ def _write_staging(bot_id, spec, token, port, ctx):
         payload = os.path.join(staging, "channel")
         _write_payload(payload, spec, token, _channel_dir(bot_id, ctx), ctx)
         _write_new(yml_tmp, _yml_text(spec, _channel_dir(bot_id, ctx), port).encode("utf-8"), 0o644)
-        written = ["CLAUDE.md", "access.json", ".env", ".claude/settings.json", "inbox"]
+        written = ["CLAUDE.md", "access.json", ".env", ".claude/settings.json", "relationship.json", "inbox"]
         if isinstance(spec.get("features"), dict):
             written.append("features.json")
         manifest = {"op_id": spec["op_id"], "bot_id": bot_id, "phase": "staged", "enabled": spec["enabled"],
